@@ -29,6 +29,8 @@ In Zoom: Settings → Audio → Microphone → **LoopbackMic**. In Chrome or oth
 LoopbackMic as the microphone.
 
 Menu-bar icon (waveform):
+- **Level meters**: while the menu is open, L/R meters show what the device is capturing and the
+  icon's bars move with the audio. They read the device beside other apps, so they add no latency.
 - **Enabled**: create or remove the device.
 - **Leave out audio from**: toggle exclusion for Zoom, Teams, Chrome, Safari, Arc and Firefox.
   Changes apply live.

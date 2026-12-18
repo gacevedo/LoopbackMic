@@ -7,6 +7,18 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var config: Config
     private var lastError: String?
 
+    // Live levels, active only while the menu is open.
+    private let meter = LevelMeter()
+    private let meterView = MeterView()
+    private lazy var meterItem: NSMenuItem = {
+        let mi = NSMenuItem()
+        mi.view = meterView
+        return mi
+    }()
+    private var meterTimer: Timer?
+    private var lastTick = Date()
+    private var isMenuOpen = false
+
     /// Common apps offered as exclusion toggles; any other bundle IDs in the config are listed too.
     private let knownApps: [(name: String, bundleID: String)] = [
         ("Zoom", "us.zoom.xos"),
@@ -28,6 +40,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     func setEnabled(_ on: Bool) {
+        stopMeter()   // the IOProc belongs to the device about to be destroyed
         if on {
             do {
                 try device.start(config: config)
@@ -40,6 +53,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             device.stop()
         }
         refreshIcon()
+        if isMenuOpen { startMeter() }
     }
 
     private func refreshIcon() {
@@ -63,6 +77,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let statusItem = NSMenuItem(title: status, action: nil, keyEquivalent: "")
         statusItem.isEnabled = false
         menu.addItem(statusItem)
+        if device.isRunning { menu.addItem(meterItem) }
 
         let toggle = NSMenuItem(title: "Enabled", action: #selector(toggleEnabled), keyEquivalent: "e")
         toggle.target = self
@@ -98,6 +113,53 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit LoopbackMic", action: #selector(NSApplication.terminate(_:)),
                                 keyEquivalent: "q"))
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        isMenuOpen = true
+        startMeter()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        isMenuOpen = false
+        stopMeter()
+    }
+
+    // MARK: - Meter
+
+    private func startMeter() {
+        guard device.isRunning, !meter.isRunning else { return }
+        do {
+            try meter.start(deviceID: device.aggregateID)
+        } catch {
+            NSLog("LoopbackMic: level meter unavailable: \(error)")
+            return
+        }
+        meterView.levels = (ChannelLevel(), ChannelLevel())
+        lastTick = Date()
+        // .common so it keeps firing while the menu is tracking events.
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tickMeter() }
+        RunLoop.main.add(timer, forMode: .common)
+        meterTimer = timer
+    }
+
+    private func stopMeter() {
+        meterTimer?.invalidate()
+        meterTimer = nil
+        meter.stop()
+        refreshIcon()
+    }
+
+    private func tickMeter() {
+        let now = Date()
+        let dt = now.timeIntervalSince(lastTick)
+        lastTick = now
+        let (l, r) = meter.takePeaks()
+        var levels = meterView.levels
+        levels.0.update(peak: l, dt: dt)
+        levels.1.update(peak: r, dt: dt)
+        meterView.levels = levels
+        item.button?.image = LevelIcon.image(left: levels.0.level, right: levels.1.level)
     }
 
     @objc private func toggleEnabled() {
