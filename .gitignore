@@ -1,0 +1,4 @@
+.build/
+.swiftpm/
+LoopbackMic.app/
+.DS_Store
