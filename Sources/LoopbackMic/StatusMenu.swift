@@ -26,7 +26,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         ("Microsoft Teams", "com.microsoft.teams2"),
         ("Google Chrome", "com.google.Chrome"),
         ("Safari", "com.apple.Safari"),
-        ("Arc", "company.thebrowser.Browser"),
         ("Firefox", "org.mozilla.firefox"),
     ]
 
@@ -261,18 +260,26 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     // MARK: - App lists
 
-    /// Exclusion choices: common apps, plus any other bundle IDs already in the config.
+    /// Exclusion choices: common apps, bundle IDs already excluded, and every running app with a Dock icon.
     private func excludeCandidates() -> [(name: String, bundleID: String)] {
         var apps = knownApps
         for id in config.exclude where !apps.contains(where: { $0.bundleID == id }) {
             apps.append((Self.displayName(for: id), id))
         }
-        return apps
+        return Self.addingRunningApps(to: apps)
     }
 
     /// Inclusion choices: apps already included, plus every running app with a Dock icon.
     private func includeCandidates() -> [(name: String, bundleID: String)] {
-        var apps = config.include.map { (name: Self.displayName(for: $0), bundleID: $0) }
+        let apps = config.include.map { (name: Self.displayName(for: $0), bundleID: $0) }
+        return Self.addingRunningApps(to: apps)
+    }
+
+    /// Appends running apps with a Dock icon (except this one) not already listed, sorted by name.
+    private static func addingRunningApps(
+        to list: [(name: String, bundleID: String)]
+    ) -> [(name: String, bundleID: String)] {
+        var apps = list
         let ownID = Bundle.main.bundleIdentifier
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
             guard let id = app.bundleIdentifier, id != ownID,

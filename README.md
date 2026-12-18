@@ -35,8 +35,8 @@ Menu-bar icon (waveform): the waveform turns red when enabled.
   icon's bars move with the audio. They read the device beside other apps, so they add no latency.
 - **Enabled** (⌘E, or right-click the icon): enable or disable capture (creates or removes the device).
 - **Capture**: *All apps except checked* or *Only checked apps*.
-- **Leave out audio from** (all-apps mode): toggle exclusion for Zoom, Teams, Chrome, Safari, Arc
-  and Firefox.
+- **Leave out audio from** (all-apps mode): toggle exclusion for Zoom, Teams, Chrome, Safari,
+  Firefox, any running app, and apps already excluded.
 - **Capture audio from** (only mode): toggle any running app, plus apps already included.
 - Changes apply live, and keep applying when an app relaunches.
 - **Open Config File… / Reload Config**
