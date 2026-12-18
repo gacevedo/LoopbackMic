@@ -100,18 +100,40 @@ final class MeterView: NSView {
     }
 }
 
-/// Menu-bar icon with live bars: a filled circle with three bars cut out (L, louder of both, R),
-/// matching the look of the "waveform.circle.fill" symbol used when the menu is closed.
-enum LevelIcon {
-    static func image(left: Float, right: Float) -> NSImage {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: false) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let circle = rect.insetBy(dx: 1, dy: 1)
-            ctx.setFillColor(NSColor.black.cgColor)
-            ctx.fillEllipse(in: circle)
+/// Menu-bar icons. All share one ring so the icon keeps its identity in every state:
+/// - disabled: ring + waveform, template (follows the menu bar's color);
+/// - enabled: same, but the waveform is red and the ring stays the menu bar's color;
+/// - enabled with the menu open: ring + three live red bars (L, louder of both, R).
+enum StatusIcon {
+    static let size = NSSize(width: 20, height: 20)
+    private static let ringWidth: CGFloat = 1.5
 
-            ctx.setBlendMode(.destinationOut)
+    static func disabled() -> NSImage {
+        let image = draw { rect in
+            NSColor.black.set()
+            ring(in: rect)
+            waveform(in: rect, color: .black)
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "LoopbackMic disabled"
+        return image
+    }
+
+    static func enabled() -> NSImage {
+        let image = draw { rect in
+            NSColor.textColor.set()   // opaque black or white, resolved per draw, so it tracks light and dark menu bars
+            ring(in: rect)
+            waveform(in: rect, color: .systemRed)
+        }
+        image.accessibilityDescription = "LoopbackMic enabled"
+        return image
+    }
+
+    static func levels(left: Float, right: Float) -> NSImage {
+        let image = draw { rect in
+            NSColor.textColor.set()
+            ring(in: rect)
+            NSColor.systemRed.set()
             let heights = [left, max(left, right), right].map { CGFloat($0) }
             let barWidth: CGFloat = 2
             let spacing: CGFloat = 2
@@ -120,15 +142,33 @@ enum LevelIcon {
             let startX = rect.midX - (3 * barWidth + 2 * spacing) / 2
             for (i, level) in heights.enumerated() {
                 let h = minHeight + (maxHeight - minHeight) * level
-                let bar = CGRect(x: startX + CGFloat(i) * (barWidth + spacing),
+                let bar = NSRect(x: startX + CGFloat(i) * (barWidth + spacing),
                                  y: rect.midY - h / 2, width: barWidth, height: h)
-                ctx.addPath(CGPath(roundedRect: bar, cornerWidth: 1, cornerHeight: 1, transform: nil))
+                NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
             }
-            ctx.fillPath()
-            return true
         }
-        image.isTemplate = true
         image.accessibilityDescription = "LoopbackMic level"
         return image
+    }
+
+    private static func draw(_ body: @escaping (NSRect) -> Void) -> NSImage {
+        NSImage(size: size, flipped: false) { rect in body(rect); return true }
+    }
+
+    private static func ring(in rect: NSRect) {
+        let path = NSBezierPath(ovalIn: rect.insetBy(dx: 1 + ringWidth / 2, dy: 1 + ringWidth / 2))
+        path.lineWidth = ringWidth
+        path.stroke()
+    }
+
+    /// The SF Symbols waveform, tinted and centered inside the ring.
+    private static func waveform(in rect: NSRect, color: NSColor) {
+        let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+            .applying(.init(paletteColors: [color]))
+        guard let symbol = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else { return }
+        let s = symbol.size
+        symbol.draw(in: NSRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2,
+                               width: s.width, height: s.height))
     }
 }

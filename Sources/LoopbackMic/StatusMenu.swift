@@ -18,6 +18,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var meterTimer: Timer?
     private var lastTick = Date()
     private var isMenuOpen = false
+    private let menu = NSMenu()
 
     /// Common apps offered as exclusion toggles.
     private let knownApps: [(name: String, bundleID: String)] = [
@@ -33,13 +34,59 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         self.device = device
         self.config = config
         super.init()
-        let menu = NSMenu()
         menu.delegate = self
-        item.menu = menu
+        // No permanent item.menu: it would swallow right clicks. Left click shows the menu,
+        // right click (or Control-click) toggles capture.
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(statusItemClicked)
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        }
         refreshIcon()
     }
 
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseDown || event?.modifierFlags.contains(.control) == true {
+            setEnabled(!device.isRunning)
+            return
+        }
+        // Attach the menu just for this click so the system shows it in the usual place.
+        item.menu = menu
+        item.button?.performClick(nil)
+    }
+
     func setEnabled(_ on: Bool) {
+        if on, !device.isRunning {
+            // Ask for (or confirm) permission before showing "enabled": without it the device
+            // only carries silence, and macOS would not ask until the menu's meter reads audio.
+            switch AudioPermission.status {
+            case .authorized:
+                break
+            case .denied:
+                permissionDenied()
+                return
+            case .unknown:
+                AudioPermission.request { [weak self] granted in
+                    guard let self else { return }
+                    if granted { self.startDevice() } else { self.permissionDenied() }
+                }
+                return
+            }
+        }
+        if on { startDevice() } else { stopDevice() }
+    }
+
+    private func permissionDenied() {
+        lastError = AudioPermission.deniedMessage
+        NSLog("LoopbackMic: \(AudioPermission.deniedMessage)")
+        stopDevice()
+    }
+
+    private func startDevice() { switchDevice(on: true) }
+    private func stopDevice() { switchDevice(on: false) }
+
+    private func switchDevice(on: Bool) {
         stopMeter()   // the IOProc belongs to the device about to be destroyed
         if on {
             do {
@@ -51,15 +98,16 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             }
         } else {
             device.stop()
+            if lastError != AudioPermission.deniedMessage { lastError = nil }
         }
         refreshIcon()
         if isMenuOpen { startMeter() }
     }
 
     private func refreshIcon() {
-        let name = device.isRunning ? "waveform.circle.fill" : "waveform.circle"
-        item.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "LoopbackMic")
-        item.button?.toolTip = device.isRunning ? "LoopbackMic: on" : "LoopbackMic: off"
+        let on = device.isRunning
+        item.button?.image = on ? StatusIcon.enabled() : StatusIcon.disabled()
+        item.button?.toolTip = (on ? "LoopbackMic: enabled" : "LoopbackMic: disabled") + " (right-click to toggle)"
     }
 
     // Rebuild the menu each time it opens so it always reflects current state.
@@ -85,6 +133,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         toggle.target = self
         toggle.state = device.isRunning ? .on : .off
         menu.addItem(toggle)
+        if lastError == AudioPermission.deniedMessage {
+            let settings = NSMenuItem(title: "Open Privacy Settings…", action: #selector(openPrivacySettings),
+                                      keyEquivalent: "")
+            settings.target = self
+            menu.addItem(settings)
+        }
 
         menu.addItem(.separator())
         let captureHeader = NSMenuItem(title: "Capture:", action: nil, keyEquivalent: "")
@@ -142,6 +196,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         isMenuOpen = false
+        item.menu = nil
         stopMeter()
     }
 
@@ -179,7 +234,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         levels.0.update(peak: l, dt: dt)
         levels.1.update(peak: r, dt: dt)
         meterView.levels = levels
-        item.button?.image = LevelIcon.image(left: levels.0.level, right: levels.1.level)
+        item.button?.image = StatusIcon.levels(left: levels.0.level, right: levels.1.level)
     }
 
     @objc private func toggleEnabled() {
@@ -236,6 +291,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
         }
         return bundleID
+    }
+
+    @objc private func openPrivacySettings() {
+        AudioPermission.openSettings()
     }
 
     @objc private func openConfig() {
