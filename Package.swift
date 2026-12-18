@@ -15,5 +15,11 @@ let package = Package(
                 .linkedFramework("Accelerate"),
             ]
         ),
+        .testTarget(
+            name: "LoopbackMicTests",
+            dependencies: ["LoopbackMic"],
+            path: "Tests/LoopbackMicTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

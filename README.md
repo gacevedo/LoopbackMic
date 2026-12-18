@@ -15,6 +15,7 @@ computer is playing.
 ```sh
 make app        # builds release binary, assembles + ad-hoc signs LoopbackMic.app
 make run        # build and open
+make test       # run unit tests
 ```
 
 LoopbackMic asks for **System Audio Recording** permission when capture is first enabled (at

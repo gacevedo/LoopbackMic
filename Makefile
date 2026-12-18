@@ -1,7 +1,7 @@
 APP     := LoopbackMic.app
 BIN     := .build/release/LoopbackMic
 
-.PHONY: app build run clean test-page
+.PHONY: app build run clean test test-page
 
 app: build
 	rm -rf $(APP)
@@ -16,6 +16,9 @@ build:
 
 run: app
 	open $(APP)
+
+test:
+	swift test
 
 test-page:
 	@echo "Open http://localhost:8765/capture-test.html in Safari (Ctrl-C to stop)"
