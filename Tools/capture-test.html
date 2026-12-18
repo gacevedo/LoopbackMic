@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoopbackMic capture test</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f6f4; --fg: #1c1c1e; --muted: #6e6e73; --card: #fff; --line: #d9d9d6;
+          --ok: #1f8a4c; --bad: #c0392b; --meter: #2f7de1; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --fg: #f2f2f4; --muted: #9a9aa0; --card: #222226; --line: #3a3a40; --ok: #3ccf7a; --bad: #ff6b5b; --meter: #5aa2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 -apple-system, system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  main { max-width: 680px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lead { color: var(--muted); margin: 0 0 24px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  select { flex: 1; min-width: 220px; font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  button { font: inherit; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--meter); border-color: var(--meter); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .meter { display: grid; grid-template-columns: 18px 1fr 70px; gap: 10px; align-items: center; margin: 8px 0; font-variant-numeric: tabular-nums; }
+  .bar { position: relative; height: 14px; border-radius: 7px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+  .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--meter); }
+  .peak { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--fg); left: 0; }
+  .db { text-align: right; color: var(--muted); font-size: 13px; }
+  .verdict { font-size: 17px; font-weight: 600; margin: 4px 0 6px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .muted { color: var(--muted); }
+  small { color: var(--muted); }
+  code { font: 13px ui-monospace, Menlo, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+  ol { margin: 0; padding-left: 20px; } li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LoopbackMic capture test</h1>
+  <p class="lead">Checks that a website in Safari can capture LoopbackMic, and that Safari's own audio is left out of the capture when Safari is excluded.</p>
+
+  <section>
+    <h2>1. Input</h2>
+    <div class="row">
+      <select id="device"><option value="">Click Start to list devices</option></select>
+      <button id="start" class="primary">Start</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+    <p><small id="status" class="muted">Echo cancellation, noise suppression and auto gain are turned off, so they can't hide or remove audio.</small></p>
+    <div class="meter"><span>L</span><div class="bar"><div class="fill" id="fillL"></div><div class="peak" id="peakL"></div></div><span class="db" id="dbL">−∞ dB</span></div>
+    <div class="meter"><span>R</span><div class="bar"><div class="fill" id="fillR"></div><div class="peak" id="peakR"></div></div><span class="db" id="dbR">−∞ dB</span></div>
+  </section>
+
+  <section>
+    <h2>2. Is Safari's audio leaking in?</h2>
+    <div class="row">
+      <button id="tone">Play 1 kHz test tone in Safari</button>
+      <small>The tone plays through Safari, then this page listens for it in the capture.</small>
+    </div>
+    <p class="verdict muted" id="verdict">Start capturing, then play the tone.</p>
+    <small id="detail"></small>
+  </section>
+
+  <section>
+    <h2>3. Is other audio captured?</h2>
+    <ol>
+      <li>Run <code>say "loopback test"</code> in Terminal, or play something in Music.</li>
+      <li>The meters above should move. If they stay flat, LoopbackMic isn't capturing system audio.</li>
+    </ol>
+  </section>
+</main>
+
+<script>
+const TONE_HZ = 1000;
+const $ = id => document.getElementById(id);
+let ctx, stream, splitter, analysers = [], fftAnalyser, raf, osc, toneGain;
+const peaks = [{ v: 0, t: 0 }, { v: 0, t: 0 }];
+
+function dbOf(x) { return x > 0 ? 20 * Math.log10(x) : -Infinity; }
+function pct(db) { return Math.max(0, Math.min(100, (db + 60) / 60 * 100)); }   // −60 dB … 0 dB
+
+async function listDevices(selectedId) {
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
+  const sel = $("device");
+  sel.innerHTML = "";
+  for (const d of devices) {
+    const o = document.createElement("option");
+    o.value = d.deviceId;
+    o.textContent = d.label || "Unnamed input";
+    sel.appendChild(o);
+  }
+  const loop = devices.find(d => /loopback/i.test(d.label));
+  sel.value = selectedId || (loop && loop.deviceId) || sel.value;
+}
+
+function audioContext() {
+  // Must be created and resumed synchronously inside the click handler, or Safari leaves it suspended.
+  ctx = ctx || new AudioContext();
+  if (ctx.state !== "running") ctx.resume();
+  return ctx;
+}
+
+async function start() {
+  audioContext();
+  stopCapture();
+  const wanted = $("device").value;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      ...(wanted ? { deviceId: { exact: wanted } } : {}),
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      channelCount: { ideal: 2 },
+    }});
+  } catch (e) {
+    $("status").textContent = "Couldn't open the input: " + e.message;
+    $("status").className = "bad";
+    return;
+  }
+  const track = stream.getAudioTracks()[0];
+  await listDevices(track.getSettings().deviceId);
+  if (!wanted && !/loopback/i.test(track.label)) {
+    // First run: permission was just granted, so labels are now visible. Switch to LoopbackMic if present.
+    const loop = [...$("device").options].find(o => /loopback/i.test(o.textContent));
+    if (loop) { $("device").value = loop.value; return start(); }
+  }
+
+  const src = ctx.createMediaStreamSource(stream);
+  splitter = ctx.createChannelSplitter(2);
+  src.connect(splitter);
+  analysers = [0, 1].map(i => {
+    const a = ctx.createAnalyser();
+    a.fftSize = 2048;
+    splitter.connect(a, i);
+    return a;
+  });
+  fftAnalyser = ctx.createAnalyser();
+  fftAnalyser.fftSize = 8192;
+  fftAnalyser.smoothingTimeConstant = 0.5;
+  src.connect(fftAnalyser);
+  // Safari only processes nodes that lead to an output, so route the analysers into a muted gain.
+  const sink = ctx.createGain();
+  sink.gain.value = 0;
+  analysers.forEach(a => a.connect(sink));
+  fftAnalyser.connect(sink);
+  sink.connect(ctx.destination);
+
+  const s = track.getSettings();
+  $("status").textContent = `Capturing “${track.label}” · ${s.channelCount || "?"} ch · ${s.sampleRate || ctx.sampleRate} Hz · audio engine ${ctx.state}`;
+  $("status").className = "muted";
+  $("start").disabled = true; $("stop").disabled = false;
+  tick();
+}
+
+function stopCapture() {
+  cancelAnimationFrame(raf);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; analysers = []; fftAnalyser = null;
+  $("start").disabled = false; $("stop").disabled = true;
+  for (const ch of ["L", "R"]) { $("fill" + ch).style.width = "0"; $("peak" + ch).style.left = "0"; $("db" + ch).textContent = "−∞ dB"; }
+}
+
+// Strength of the test tone in the capture, relative to the surrounding spectrum (dB).
+function toneProminence() {
+  const bins = new Float32Array(fftAnalyser.frequencyBinCount);
+  fftAnalyser.getFloatFrequencyData(bins);
+  const hzPerBin = ctx.sampleRate / fftAnalyser.fftSize;
+  const k = Math.round(TONE_HZ / hzPerBin);
+  const at = Math.max(bins[k - 1], bins[k], bins[k + 1]);
+  let sum = 0, n = 0;
+  for (let i = k - 40; i <= k + 40; i++) if (Math.abs(i - k) > 4) { sum += bins[i]; n++; }
+  return { at, rel: at - sum / n };
+}
+
+let detections = [];
+function tick() {
+  const now = performance.now();
+  const buf = new Float32Array(2048);
+  analysers.forEach((a, i) => {
+    a.getFloatTimeDomainData(buf);
+    let peak = 0;
+    for (const x of buf) peak = Math.max(peak, Math.abs(x));
+    if (peak >= peaks[i].v || now - peaks[i].t > 1500) peaks[i] = { v: peak, t: now };
+    const ch = i ? "R" : "L", db = dbOf(peak);
+    $("fill" + ch).style.width = pct(db) + "%";
+    $("peak" + ch).style.left = `calc(${pct(dbOf(peaks[i].v))}% - 2px)`;
+    $("db" + ch).textContent = isFinite(db) ? db.toFixed(1) + " dB" : "−∞ dB";
+  });
+
+  if (osc && fftAnalyser) {
+    const { at, rel } = toneProminence();
+    detections.push(rel > 20 && at > -90);
+    if (detections.length > 30) detections.shift();
+    const hits = detections.filter(Boolean).length;
+    if (detections.length >= 30) {
+      const leaking = hits > 15;
+      $("verdict").textContent = leaking
+        ? "Safari's audio is being captured"
+        : "Safari's audio is not in the capture";
+      $("verdict").className = "verdict " + (leaking ? "bad" : "ok");
+    } else {
+      $("verdict").textContent = "Listening…";
+      $("verdict").className = "verdict muted";
+    }
+    $("detail").textContent = `Tone at ${TONE_HZ} Hz: ${at.toFixed(0)} dB, ${rel.toFixed(0)} dB above the surrounding spectrum.`;
+  }
+  raf = requestAnimationFrame(tick);
+}
+
+async function toggleTone() {
+  if (osc) {
+    osc.stop(); osc = null;
+    $("tone").textContent = `Play ${TONE_HZ / 1000} kHz test tone in Safari`;
+    return;
+  }
+  audioContext();
+  osc = ctx.createOscillator();
+  osc.frequency.value = TONE_HZ;
+  toneGain = ctx.createGain();
+  toneGain.gain.value = 0.15;
+  osc.connect(toneGain).connect(ctx.destination);
+  osc.start();
+  detections = [];
+  $("tone").textContent = "Stop test tone";
+  if (!stream) { $("verdict").textContent = "Tone playing. Start capturing to check for it."; $("verdict").className = "verdict muted"; }
+}
+
+$("start").onclick = start;
+$("stop").onclick = stopCapture;
+$("tone").onclick = toggleTone;
+$("device").onchange = () => { if (stream) start(); };
+navigator.mediaDevices.addEventListener("devicechange", () => listDevices(stream && stream.getAudioTracks()[0].getSettings().deviceId));
+</script>
+</body>
+</html>

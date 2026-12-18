@@ -1,6 +1,6 @@
 import AppKit
 
-/// Menu-bar UI: on/off toggle, status line, per-app exclusions, quit.
+/// Menu-bar UI: on/off toggle, status line, capture mode and per-app list, quit.
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let device: TapDevice
@@ -19,7 +19,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var lastTick = Date()
     private var isMenuOpen = false
 
-    /// Common apps offered as exclusion toggles; any other bundle IDs in the config are listed too.
+    /// Common apps offered as exclusion toggles.
     private let knownApps: [(name: String, bundleID: String)] = [
         ("Zoom", "us.zoom.xos"),
         ("Microsoft Teams", "com.microsoft.teams2"),
@@ -70,7 +70,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if let err = lastError {
             status = "Error: \(err)"
         } else if device.isRunning {
-            status = "On: system audio → input “\(config.deviceName)”"
+            status = config.mode == .only
+                ? "On: \(config.include.count) app(s) → input “\(config.deviceName)”"
+                : "On: system audio → input “\(config.deviceName)”"
         } else {
             status = "Off"
         }
@@ -85,19 +87,37 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(toggle)
 
         menu.addItem(.separator())
-        let header = NSMenuItem(title: "Leave out audio from:", action: nil, keyEquivalent: "")
+        let captureHeader = NSMenuItem(title: "Capture:", action: nil, keyEquivalent: "")
+        captureHeader.isEnabled = false
+        menu.addItem(captureHeader)
+        for (title, mode) in [("All apps except checked", Config.Mode.all), ("Only checked apps", .only)] {
+            let mi = NSMenuItem(title: title, action: #selector(selectMode(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = mode.rawValue
+            mi.state = config.mode == mode ? .on : .off
+            mi.indentationLevel = 1
+            menu.addItem(mi)
+        }
+
+        menu.addItem(.separator())
+        let header = NSMenuItem(
+            title: config.mode == .only ? "Capture audio from:" : "Leave out audio from:",
+            action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
 
-        var apps = knownApps
-        for id in config.exclude where !apps.contains(where: { $0.bundleID == id }) {
-            apps.append((id, id))
+        let apps = config.mode == .only ? includeCandidates() : excludeCandidates()
+        if apps.isEmpty {
+            let none = NSMenuItem(title: "No apps", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            none.indentationLevel = 1
+            menu.addItem(none)
         }
         for app in apps {
-            let mi = NSMenuItem(title: app.name, action: #selector(toggleExclude(_:)), keyEquivalent: "")
+            let mi = NSMenuItem(title: app.name, action: #selector(toggleApp(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = app.bundleID
-            mi.state = config.exclude.contains(app.bundleID) ? .on : .off
+            mi.state = config.apps.contains(app.bundleID) ? .on : .off
             mi.indentationLevel = 1
             menu.addItem(mi)
         }
@@ -166,15 +186,56 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         setEnabled(!device.isRunning)
     }
 
-    @objc private func toggleExclude(_ sender: NSMenuItem) {
+    @objc private func toggleApp(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        if let i = config.exclude.firstIndex(of: id) {
-            config.exclude.remove(at: i)
-        } else {
-            config.exclude.append(id)
+        func toggle(_ list: inout [String]) {
+            if let i = list.firstIndex(of: id) { list.remove(at: i) } else { list.append(id) }
         }
+        if config.mode == .only { toggle(&config.include) } else { toggle(&config.exclude) }
         config.save()
         applyConfigChange()
+    }
+
+    @objc private func selectMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = Config.Mode(rawValue: raw),
+              mode != config.mode else { return }
+        config.mode = mode
+        config.save()
+        applyConfigChange()
+    }
+
+    // MARK: - App lists
+
+    /// Exclusion choices: common apps, plus any other bundle IDs already in the config.
+    private func excludeCandidates() -> [(name: String, bundleID: String)] {
+        var apps = knownApps
+        for id in config.exclude where !apps.contains(where: { $0.bundleID == id }) {
+            apps.append((Self.displayName(for: id), id))
+        }
+        return apps
+    }
+
+    /// Inclusion choices: apps already included, plus every running app with a Dock icon.
+    private func includeCandidates() -> [(name: String, bundleID: String)] {
+        var apps = config.include.map { (name: Self.displayName(for: $0), bundleID: $0) }
+        let ownID = Bundle.main.bundleIdentifier
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            guard let id = app.bundleIdentifier, id != ownID,
+                  !apps.contains(where: { $0.bundleID == id }) else { continue }
+            apps.append((app.localizedName ?? id, id))
+        }
+        return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private static func displayName(for bundleID: String) -> String {
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
+           let name = app.localizedName {
+            return name
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        }
+        return bundleID
     }
 
     @objc private func openConfig() {
@@ -187,7 +248,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         config = Config.load()
         if config.deviceName != old.deviceName, device.isRunning {
             setEnabled(true)   // the name is fixed at creation, so rebuild the device
-        } else if config.exclude != old.exclude {
+        } else if config.mode != old.mode || config.exclude != old.exclude || config.include != old.include {
             applyConfigChange()
         }
     }
@@ -195,7 +256,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func applyConfigChange() {
         guard device.isRunning else { return }
         do {
-            try device.updateExclusions(config: config)
+            try device.updateApps(config: config)
             lastError = nil
         } catch {
             NSLog("LoopbackMic: in-place update failed (\(error)), rebuilding device")

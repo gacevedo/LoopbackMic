@@ -12,13 +12,24 @@ private func check(_ status: OSStatus, _ what: String) throws {
 }
 
 /// Owns a global system-audio tap and a public aggregate device that wraps it.
-/// Other apps see the aggregate device as a 2-channel input carrying system audio.
+/// Other apps see the aggregate device as a 2-channel input carrying system audio
+/// (all apps except an exclusion list, or only an inclusion list).
 final class TapDevice {
     static let deviceUID = "com.local.loopbackmic.device"
     static let tapUUID = UUID(uuidString: "BD0A9D9D-B25E-4346-BAC1-3A25EA795014")!
 
     private(set) var tapID = AudioObjectID(kAudioObjectUnknown)
     private(set) var aggregateID = AudioObjectID(kAudioObjectUnknown)
+
+    /// Config the tap was last built from, and the process objects its app list resolves to.
+    private var config = Config()
+    private var tappedProcesses: [AudioObjectID] = []
+    private var processListListener: AudioObjectPropertyListenerBlock?
+
+    private static var processListAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyProcessObjectList,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
 
     var isRunning: Bool { aggregateID != kAudioObjectUnknown }
 
@@ -28,8 +39,10 @@ final class TapDevice {
         stop()
         Self.destroyLeftovers()
 
+        self.config = config
+        tappedProcesses = Self.matchingProcesses(config.apps)
         var newTap = AudioObjectID(kAudioObjectUnknown)
-        try check(AudioHardwareCreateProcessTap(Self.makeDescription(config), &newTap),
+        try check(AudioHardwareCreateProcessTap(Self.makeDescription(config, tappedProcesses), &newTap),
                   "AudioHardwareCreateProcessTap")
         tapID = newTap
 
@@ -52,26 +65,87 @@ final class TapDevice {
             throw CoreAudioError(what: "AudioHardwareCreateAggregateDevice", status: status)
         }
         aggregateID = newAgg
-        NSLog("LoopbackMic: started (tap \(tapID), device \(aggregateID), excluding \(config.exclude))")
+        watchProcessList()
+        NSLog("LoopbackMic: started (tap \(tapID), device \(aggregateID), \(Self.summary(config)))")
     }
 
-    /// Changes which apps are excluded without tearing down the device.
-    func updateExclusions(config: Config) throws {
+    /// Changes the mode or app list without tearing down the device.
+    func updateApps(config: Config) throws {
         guard tapID != kAudioObjectUnknown else { return }
+        self.config = config
+        let processes = Self.matchingProcesses(config.apps)
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioTapPropertyDescription,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
-        var desc: CATapDescription = Self.makeDescription(config)
+        var desc: CATapDescription = Self.makeDescription(config, processes)
         try withUnsafeMutablePointer(to: &desc) { ptr in
             try check(AudioObjectSetPropertyData(tapID, &addr, 0, nil,
                                                  UInt32(MemoryLayout<CATapDescription>.size), ptr),
                       "Set tap description")
         }
-        NSLog("LoopbackMic: exclusions now \(config.exclude)")
+        tappedProcesses = processes
+        NSLog("LoopbackMic: now \(Self.summary(config)) (processes \(processes))")
+    }
+
+    /// The tap resolves bundle IDs to the processes running when its description is set, and
+    /// doesn't pick up ones that start later (e.g. Safari relaunching its WebKit GPU helper).
+    /// So re-apply the app list whenever the set of matching processes changes.
+    private func watchProcessList() {
+        guard processListListener == nil else { return }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, self.tapID != kAudioObjectUnknown else { return }
+            let now = Self.matchingProcesses(self.config.apps)
+            guard now != self.tappedProcesses else { return }
+            do {
+                try self.updateApps(config: self.config)
+            } catch {
+                NSLog("LoopbackMic: could not re-apply the app list: \(error)")
+            }
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &Self.processListAddress, .main, block)
+        if status == noErr {
+            processListListener = block
+        } else {
+            NSLog("LoopbackMic: could not watch the process list (OSStatus \(status))")
+        }
+    }
+
+    private func unwatchProcessList() {
+        guard let block = processListListener else { return }
+        AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &Self.processListAddress, .main, block)
+        processListListener = nil
+    }
+
+    /// Core Audio process objects whose bundle ID is listed (including known audio helpers), sorted.
+    private static func matchingProcesses(_ bundleIDs: [String]) -> [AudioObjectID] {
+        let ids = Set(expandedBundleIDs(bundleIDs))
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &processListAddress, 0, nil, &size) == noErr,
+              size > 0 else { return [] }
+        var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &processListAddress, 0, nil, &size, &objects) == noErr
+        else { return [] }
+        objects = Array(objects.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
+
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyBundleID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        return objects.filter { obj in
+            var bundleID: Unmanaged<CFString>?
+            var sz = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            guard AudioObjectGetPropertyData(obj, &addr, 0, nil, &sz, &bundleID) == noErr,
+                  let id = bundleID?.takeRetainedValue() as String? else { return false }
+            return ids.contains(id)
+        }.sorted()
     }
 
     func stop() {
+        unwatchProcessList()
         if aggregateID != kAudioObjectUnknown {
             AudioHardwareDestroyAggregateDevice(aggregateID)
             aggregateID = AudioObjectID(kAudioObjectUnknown)
@@ -82,16 +156,41 @@ final class TapDevice {
         }
     }
 
-    private static func makeDescription(_ config: Config) -> CATapDescription {
-        let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+    private static func makeDescription(_ config: Config, _ processes: [AudioObjectID]) -> CATapDescription {
+        let desc = config.mode == .only
+            ? CATapDescription(stereoMixdownOfProcesses: processes)
+            : CATapDescription(stereoGlobalTapButExcludeProcesses: processes)
         desc.name = "\(config.deviceName) Tap"
         desc.uuid = tapUUID
         desc.muteBehavior = .unmuted          // keep audio playing to the real output (M4 headphones)
         desc.isPrivate = false
-        desc.isExclusive = true               // tap everything except the listed apps
-        desc.bundleIDs = config.exclude
+        desc.isExclusive = config.mode == .all  // true: everything except the listed apps
+        desc.bundleIDs = expandedBundleIDs(config.apps)
         desc.isProcessRestoreEnabled = true
         return desc
+    }
+
+    /// Some apps never play audio themselves: a helper process with its own bundle ID does it.
+    /// The tap matches exact bundle IDs, so listing the app alone would match nothing.
+    private static let audioHelpers: [String: [String]] = [
+        // Safari's audio comes from WebKit's GPU process. Note this also matches other
+        // WebKit-based apps (Mail, in-app web views), which share the same helper bundle ID.
+        "com.apple.Safari": ["com.apple.WebKit.GPU"],
+        "com.google.Chrome": ["com.google.Chrome.helper"],
+        "company.thebrowser.Browser": ["company.thebrowser.browser.helper"],
+    ]
+
+    private static func summary(_ config: Config) -> String {
+        let ids = expandedBundleIDs(config.apps)
+        return config.mode == .only ? "capturing only \(ids)" : "excluding \(ids)"
+    }
+
+    static func expandedBundleIDs(_ ids: [String]) -> [String] {
+        var result: [String] = []
+        for id in ids {
+            for x in [id] + (audioHelpers[id] ?? []) where !result.contains(x) { result.append(x) }
+        }
+        return result
     }
 
     /// Removes a device or tap left behind by a previous run that crashed.

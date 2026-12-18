@@ -2,10 +2,21 @@ import Foundation
 
 /// User settings, stored at ~/.config/loopbackmic/config.json. Every key is optional.
 struct Config: Codable, Equatable {
+    enum Mode: String, Codable {
+        /// Capture all system audio except the apps in `exclude`.
+        case all
+        /// Capture only the apps in `include`.
+        case only
+    }
+
     /// Name of the input device other apps will see.
     var deviceName: String = "LoopbackMic"
+    /// Which apps are captured: everything except `exclude`, or only `include`.
+    var mode: Mode = .all
     /// Bundle IDs of apps whose audio is left out of the capture (e.g. the conferencing app itself).
     var exclude: [String] = ["us.zoom.xos"]
+    /// Bundle IDs of the apps captured in `only` mode.
+    var include: [String] = []
     /// Create the device as soon as the app launches.
     var startOnLaunch: Bool = true
 
@@ -15,9 +26,14 @@ struct Config: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
         deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? d.deviceName
+        mode = try c.decodeIfPresent(Mode.self, forKey: .mode) ?? d.mode
         exclude = try c.decodeIfPresent([String].self, forKey: .exclude) ?? d.exclude
+        include = try c.decodeIfPresent([String].self, forKey: .include) ?? d.include
         startOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .startOnLaunch) ?? d.startOnLaunch
     }
+
+    /// The bundle IDs that the current mode applies to.
+    var apps: [String] { mode == .only ? include : exclude }
 
     static var fileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser

@@ -1,7 +1,7 @@
 APP     := LoopbackMic.app
 BIN     := .build/release/LoopbackMic
 
-.PHONY: app build run clean
+.PHONY: app build run clean test-page
 
 app: build
 	rm -rf $(APP)
@@ -16,6 +16,10 @@ build:
 
 run: app
 	open $(APP)
+
+test-page:
+	@echo "Open http://localhost:8765/capture-test.html in Safari (Ctrl-C to stop)"
+	python3 -m http.server 8765 --bind 127.0.0.1 --directory Tools
 
 clean:
 	rm -rf .build $(APP)
