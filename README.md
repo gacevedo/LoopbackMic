@@ -42,6 +42,7 @@ make run        # build and open
 make test       # run unit tests
 make zip        # build LoopbackMic.zip for a release
 make version    # print the version the build will get
+make icon       # regenerate Resources/AppIcon.icon from Tools/make-icon.swift
 ```
 
 LoopbackMic asks for **System Audio Recording** permission when capture is first enabled (at

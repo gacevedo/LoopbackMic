@@ -19,13 +19,17 @@ endif
 # Build number: commit count, so it only goes up.
 BUILD     ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 1)
 
-.PHONY: app build run clean test test-page zip version
+.PHONY: app build run clean test test-page zip version icon
 
 app: build
 	rm -rf $(APP)
-	mkdir -p $(APP)/Contents/MacOS
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp $(BIN) $(APP)/Contents/MacOS/LoopbackMic
 	cp Resources/Info.plist $(PLIST)
+	xcrun actool Resources/AppIcon.icon --compile $(APP)/Contents/Resources \
+		--platform macosx --minimum-deployment-target 26.0 --target-device mac \
+		--app-icon AppIcon --output-partial-info-plist .build/icon-info.plist \
+		--errors --warnings --output-format human-readable-text >/dev/null
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" $(PLIST)
 	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(BUILD)" $(PLIST)
 	codesign --force --sign - $(APP)
@@ -36,6 +40,10 @@ zip: app
 	rm -f $(ZIP)
 	ditto -c -k --keepParent $(APP) $(ZIP)
 	@echo "Created $(ZIP)"
+
+# Regenerate the app icon (light and dark) after changing Tools/make-icon.swift.
+icon:
+	swift Tools/make-icon.swift Resources/AppIcon.icon
 
 version:
 	@echo "$(VERSION) ($(BUILD))"
