@@ -49,8 +49,8 @@ launch, by default). If it's denied, capture stays disabled and the menu offers 
 Settings…** (System Settings → Privacy & Security → Screen & System Audio Recording).
 If you rebuild and the device suddenly records silence, toggle that permission off and on.
 
-Copy `LoopbackMic.app` to `/Applications` and add it under System Settings → General →
-Login Items to start it automatically.
+Copy `LoopbackMic.app` to `/Applications` and turn on **Launch at login** in Settings to start
+it automatically.
 
 ## Use
 
@@ -61,16 +61,25 @@ Menu-bar icon (waveform): the waveform turns red when enabled.
 - **Level meters**: while the menu is open, L/R meters show what the device is capturing and the
   icon's bars move with the audio. They read the device beside other apps, so they add no latency.
 - **Enabled** (⌘E, or right-click the icon): enable or disable capture (creates or removes the device).
-- **Capture**: *All apps except checked* or *Only checked apps*.
-- **Leave out audio from** (all-apps mode): toggle exclusion for Zoom, Teams, Chrome, Safari,
-  Firefox, any running app, and apps already excluded.
-- **Capture audio from** (only mode): toggle any running app, plus apps already included.
-- Changes apply live, and keep applying when an app relaunches.
-- **Open Config File… / Reload Config**
+- **Capture**: *All apps (except …)* or *Only …*, switching between the two app lists.
+- **Settings…** (⌘,): opens the Settings window.
+- **Reload Config** (⌘R): picks up changes made to the config file by hand.
+
+Settings window:
+- **Launch at login**: adds LoopbackMic to System Settings → General → Login Items. Move the app
+  to `/Applications` first. If you turn it off in System Settings, Settings offers a link back there.
+- **Enable capture when LoopbackMic starts** (`startOnLaunch`).
+- **Device name**: the input other apps see. Click the pencil to rename; Return saves, Escape
+  cancels. The device is renamed in place, so apps using it keep it, though some show the new name
+  only after they refresh their device list.
+- **Capture**: *All apps except* or *Only these apps*, with the list of apps for that mode.
+  **Add App** offers Zoom, Teams, Chrome, Safari, Firefox (for exclusion) and any running app;
+  **Choose App…** picks any app from disk.
+- Changes are saved to the config file and apply live, and keep applying when an app relaunches.
 
 ## Config
 
-`~/.config/loopbackmic/config.json` (optional; all keys optional):
+Settings are stored in `~/.config/loopbackmic/config.json` (optional; all keys optional). You can edit it by hand and choose **Reload Config**:
 
 ```json
 {
@@ -98,8 +107,9 @@ Chrome and Arc. A site in an excluded browser can still use LoopbackMic as its m
 - To test capture from a browser, run `make test-page` and open
   `http://localhost:8765/capture-test.html`. It shows input levels and checks whether the
   browser's own audio leaks into the capture.
-- Code: `Sources/LoopbackMic/TapDevice.swift` (tap + aggregate device), `StatusMenu.swift` (UI),
-  `Config.swift`, `main.swift`.
+- Code: `Sources/LoopbackMic/TapDevice.swift` (tap + aggregate device), `ConfigController.swift`
+  (shared state: saves and applies changes), `StatusMenu.swift` (menu bar), `SettingsView.swift` and
+  `SettingsWindow.swift` (Settings), `LaunchAtLogin.swift`, `AppCatalog.swift`, `Config.swift`, `main.swift`.
 
 ## Releasing
 

@@ -1,11 +1,11 @@
 import AppKit
 
-/// Menu-bar UI: on/off toggle, status line, capture mode and per-app list, quit.
+/// Menu-bar UI: status, level meters, on/off toggle, capture mode, Settings, quit.
+/// App lists and other settings live in the Settings window.
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let device: TapDevice
-    private var config: Config
-    private var lastError: String?
+    private let controller: ConfigController
+    private let openSettings: () -> Void
 
     // Live levels, active only while the menu is open.
     private let meter = LevelMeter()
@@ -18,22 +18,24 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var meterTimer: Timer?
     private var lastTick = Date()
     private var isMenuOpen = false
+    private var settingsRequested = false
     private let menu = NSMenu()
 
-    /// Common apps offered as exclusion toggles.
-    private let knownApps: [(name: String, bundleID: String)] = [
-        ("Zoom", "us.zoom.xos"),
-        ("Microsoft Teams", "com.microsoft.teams2"),
-        ("Google Chrome", "com.google.Chrome"),
-        ("Safari", "com.apple.Safari"),
-        ("Firefox", "org.mozilla.firefox"),
-    ]
+    private var device: TapDevice { controller.device }
+    private var config: Config { controller.config }
 
-    init(device: TapDevice, config: Config) {
-        self.device = device
-        self.config = config
+    init(controller: ConfigController, openSettings: @escaping () -> Void) {
+        self.controller = controller
+        self.openSettings = openSettings
         super.init()
         menu.delegate = self
+        // The meter's IOProc belongs to the device, so it must stop before the device goes away.
+        controller.willSwitchDevice = { [weak self] in self?.stopMeter() }
+        controller.didSwitchDevice = { [weak self] in
+            guard let self else { return }
+            self.refreshIcon()
+            if self.isMenuOpen { self.startMeter() }
+        }
         // No permanent item.menu: it would swallow right clicks. Left click shows the menu,
         // right click (or Control-click) toggles capture.
         if let button = item.button {
@@ -47,60 +49,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     @objc private func statusItemClicked() {
         let event = NSApp.currentEvent
         if event?.type == .rightMouseDown || event?.modifierFlags.contains(.control) == true {
-            setEnabled(!device.isRunning)
+            controller.setEnabled(!device.isRunning)
             return
         }
         // Attach the menu just for this click so the system shows it in the usual place.
         item.menu = menu
         item.button?.performClick(nil)
-    }
-
-    func setEnabled(_ on: Bool) {
-        if on, !device.isRunning {
-            // Ask for (or confirm) permission before showing "enabled": without it the device
-            // only carries silence, and macOS would not ask until the menu's meter reads audio.
-            switch AudioPermission.status {
-            case .authorized:
-                break
-            case .denied:
-                permissionDenied()
-                return
-            case .unknown:
-                AudioPermission.request { [weak self] granted in
-                    guard let self else { return }
-                    if granted { self.startDevice() } else { self.permissionDenied() }
-                }
-                return
-            }
-        }
-        if on { startDevice() } else { stopDevice() }
-    }
-
-    private func permissionDenied() {
-        lastError = AudioPermission.deniedMessage
-        NSLog("LoopbackMic: \(AudioPermission.deniedMessage)")
-        stopDevice()
-    }
-
-    private func startDevice() { switchDevice(on: true) }
-    private func stopDevice() { switchDevice(on: false) }
-
-    private func switchDevice(on: Bool) {
-        stopMeter()   // the IOProc belongs to the device about to be destroyed
-        if on {
-            do {
-                try device.start(config: config)
-                lastError = nil
-            } catch {
-                lastError = "\(error)"
-                NSLog("LoopbackMic: \(error)")
-            }
-        } else {
-            device.stop()
-            if lastError != AudioPermission.deniedMessage { lastError = nil }
-        }
-        refreshIcon()
-        if isMenuOpen { startMeter() }
     }
 
     private func refreshIcon() {
@@ -114,7 +68,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.removeAllItems()
 
         let status: String
-        if let err = lastError {
+        if let err = controller.lastError {
             status = "Error: \(err)"
         } else if device.isRunning {
             status = config.mode == .only
@@ -132,7 +86,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         toggle.target = self
         toggle.state = device.isRunning ? .on : .off
         menu.addItem(toggle)
-        if lastError == AudioPermission.deniedMessage {
+        if controller.permissionDenied {
             let settings = NSMenuItem(title: "Open Privacy Settings…", action: #selector(openPrivacySettings),
                                       keyEquivalent: "")
             settings.target = self
@@ -143,7 +97,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let captureHeader = NSMenuItem(title: "Capture:", action: nil, keyEquivalent: "")
         captureHeader.isEnabled = false
         menu.addItem(captureHeader)
-        for (title, mode) in [("All apps except checked", Config.Mode.all), ("Only checked apps", .only)] {
+        let modes: [(String, Config.Mode)] = [
+            ("All apps" + (config.exclude.isEmpty ? "" : " except \(Self.count(config.exclude))"), .all),
+            ("Only \(Self.count(config.include))", .only),
+        ]
+        for (title, mode) in modes {
             let mi = NSMenuItem(title: title, action: #selector(selectMode(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = mode.rawValue
@@ -153,32 +111,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
-        let header = NSMenuItem(
-            title: config.mode == .only ? "Capture audio from:" : "Leave out audio from:",
-            action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-
-        let apps = config.mode == .only ? includeCandidates() : excludeCandidates()
-        if apps.isEmpty {
-            let none = NSMenuItem(title: "No apps", action: nil, keyEquivalent: "")
-            none.isEnabled = false
-            none.indentationLevel = 1
-            menu.addItem(none)
-        }
-        for app in apps {
-            let mi = NSMenuItem(title: app.name, action: #selector(toggleApp(_:)), keyEquivalent: "")
-            mi.target = self
-            mi.representedObject = app.bundleID
-            mi.state = config.apps.contains(app.bundleID) ? .on : .off
-            mi.indentationLevel = 1
-            menu.addItem(mi)
-        }
-
-        menu.addItem(.separator())
-        let open = NSMenuItem(title: "Open Config File…", action: #selector(openConfig), keyEquivalent: ",")
-        open.target = self
-        menu.addItem(open)
+        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
         let reload = NSMenuItem(title: "Reload Config", action: #selector(reloadConfig), keyEquivalent: "r")
         reload.target = self
         menu.addItem(reload)
@@ -186,6 +121,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit LoopbackMic", action: #selector(NSApplication.terminate(_:)),
                                 keyEquivalent: "q"))
+    }
+
+    /// "Zoom" for one app, "3 apps" for more.
+    private static func count(_ ids: [String]) -> String {
+        ids.count == 1 ? AppCatalog.displayName(for: ids[0]) : "\(ids.count) apps"
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -197,6 +137,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         isMenuOpen = false
         item.menu = nil
         stopMeter()
+        if settingsRequested {
+            settingsRequested = false
+            // After the menu is gone, so the window isn't sent behind the app that regains focus.
+            DispatchQueue.main.async { [openSettings] in openSettings() }
+        }
     }
 
     // MARK: - Meter
@@ -236,97 +181,28 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         item.button?.image = StatusIcon.levels(left: levels.0.level, right: levels.1.level)
     }
 
-    @objc private func toggleEnabled() {
-        setEnabled(!device.isRunning)
-    }
+    // MARK: - Actions
 
-    @objc private func toggleApp(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        func toggle(_ list: inout [String]) {
-            if let i = list.firstIndex(of: id) { list.remove(at: i) } else { list.append(id) }
-        }
-        if config.mode == .only { toggle(&config.include) } else { toggle(&config.exclude) }
-        config.save()
-        applyConfigChange()
+    @objc private func toggleEnabled() {
+        controller.setEnabled(!device.isRunning)
     }
 
     @objc private func selectMode(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let mode = Config.Mode(rawValue: raw),
-              mode != config.mode else { return }
-        config.mode = mode
-        config.save()
-        applyConfigChange()
+        guard let raw = sender.representedObject as? String, let mode = Config.Mode(rawValue: raw) else { return }
+        controller.update { $0.mode = mode }
     }
 
-    // MARK: - App lists
-
-    /// Exclusion choices: common apps, bundle IDs already excluded, and every running app with a Dock icon.
-    private func excludeCandidates() -> [(name: String, bundleID: String)] {
-        var apps = knownApps
-        for id in config.exclude where !apps.contains(where: { $0.bundleID == id }) {
-            apps.append((Self.displayName(for: id), id))
-        }
-        return Self.addingRunningApps(to: apps)
-    }
-
-    /// Inclusion choices: apps already included, plus every running app with a Dock icon.
-    private func includeCandidates() -> [(name: String, bundleID: String)] {
-        let apps = config.include.map { (name: Self.displayName(for: $0), bundleID: $0) }
-        return Self.addingRunningApps(to: apps)
-    }
-
-    /// Appends running apps with a Dock icon (except this one) not already listed, sorted by name.
-    private static func addingRunningApps(
-        to list: [(name: String, bundleID: String)]
-    ) -> [(name: String, bundleID: String)] {
-        var apps = list
-        let ownID = Bundle.main.bundleIdentifier
-        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
-            guard let id = app.bundleIdentifier, id != ownID,
-                  !apps.contains(where: { $0.bundleID == id }) else { continue }
-            apps.append((app.localizedName ?? id, id))
-        }
-        return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    private static func displayName(for bundleID: String) -> String {
-        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
-           let name = app.localizedName {
-            return name
-        }
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-        }
-        return bundleID
+    @objc private func showSettings() {
+        // A key equivalent (⌘,) fires while the menu is still open; opening the window then would
+        // leave it behind the previously active app once the menu closes. Wait for menuDidClose.
+        if isMenuOpen { settingsRequested = true } else { openSettings() }
     }
 
     @objc private func openPrivacySettings() {
         AudioPermission.openSettings()
     }
 
-    @objc private func openConfig() {
-        if !FileManager.default.fileExists(atPath: Config.fileURL.path) { config.save() }
-        NSWorkspace.shared.open(Config.fileURL)
-    }
-
     @objc private func reloadConfig() {
-        let old = config
-        config = Config.load()
-        if config.deviceName != old.deviceName, device.isRunning {
-            setEnabled(true)   // the name is fixed at creation, so rebuild the device
-        } else if config.mode != old.mode || config.exclude != old.exclude || config.include != old.include {
-            applyConfigChange()
-        }
-    }
-
-    private func applyConfigChange() {
-        guard device.isRunning else { return }
-        do {
-            try device.updateApps(config: config)
-            lastError = nil
-        } catch {
-            NSLog("LoopbackMic: in-place update failed (\(error)), rebuilding device")
-            setEnabled(true)
-        }
+        controller.reload()
     }
 }

@@ -35,6 +35,22 @@ struct Config: Codable, Equatable {
     /// The bundle IDs that the current mode applies to.
     var apps: [String] { mode == .only ? include : exclude }
 
+    /// What a running device needs after a change from `old` to this config.
+    struct ChangeImpact: OptionSet {
+        let rawValue: Int
+        /// The device name changed.
+        static let rename = ChangeImpact(rawValue: 1 << 0)
+        /// The mode or app list changed.
+        static let apps = ChangeImpact(rawValue: 1 << 1)
+    }
+
+    func impact(from old: Config) -> ChangeImpact {
+        var impact: ChangeImpact = []
+        if deviceName != old.deviceName { impact.insert(.rename) }
+        if mode != old.mode || exclude != old.exclude || include != old.include { impact.insert(.apps) }
+        return impact
+    }
+
     static var fileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/loopbackmic/config.json")

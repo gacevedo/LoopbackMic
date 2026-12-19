@@ -63,4 +63,31 @@ import Testing
         c.mode = .only
         #expect(c.apps == ["in"])
     }
+
+    @Test func noChangeHasNoImpact() {
+        var c = Config()
+        #expect(c.impact(from: Config()).isEmpty)
+        c.startOnLaunch = false
+        #expect(c.impact(from: Config()).isEmpty)
+    }
+
+    @Test func appChangesUpdateApps() {
+        var c = Config()
+        c.mode = .only
+        #expect(c.impact(from: Config()) == .apps)
+        c = Config()
+        c.exclude = []
+        #expect(c.impact(from: Config()) == .apps)
+        c = Config()
+        c.include = ["com.example.a"]
+        #expect(c.impact(from: Config()) == .apps)
+    }
+
+    @Test func renameIsSeparateFromApps() {
+        var c = Config()
+        c.deviceName = "Studio"
+        #expect(c.impact(from: Config()) == .rename)
+        c.mode = .only
+        #expect(c.impact(from: Config()) == [.rename, .apps])
+    }
 }

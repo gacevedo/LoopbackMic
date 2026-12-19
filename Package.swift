@@ -13,6 +13,8 @@ let package = Package(
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("Accelerate"),
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("SwiftUI"),
             ]
         ),
         .testTarget(

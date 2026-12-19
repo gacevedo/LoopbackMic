@@ -144,6 +144,39 @@ final class TapDevice {
         }.sorted()
     }
 
+    /// Renames the running device in place, so apps using it keep it and are told the new name.
+    func rename(to name: String) throws {
+        guard isRunning else { return }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var cfName = name as CFString
+        try withUnsafeMutablePointer(to: &cfName) { ptr in
+            try check(AudioObjectSetPropertyData(aggregateID, &addr, 0, nil,
+                                                 UInt32(MemoryLayout<CFString>.size), ptr),
+                      "Set device name")
+        }
+        guard currentName == name else {
+            throw CoreAudioError(what: "Set device name (still “\(currentName ?? "?")”)", status: 0)
+        }
+        config.deviceName = name
+        NSLog("LoopbackMic: renamed device to “\(name)”")
+    }
+
+    /// The name Core Audio reports for the device, or nil when it isn't running.
+    var currentName: String? {
+        guard isRunning else { return nil }
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var name: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(aggregateID, &addr, 0, nil, &size, &name) == noErr else { return nil }
+        return name?.takeRetainedValue() as String?
+    }
+
     func stop() {
         unwatchProcessList()
         if aggregateID != kAudioObjectUnknown {
