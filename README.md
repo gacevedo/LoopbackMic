@@ -10,12 +10,38 @@ computer is playing.
 - Capture everything except chosen apps (Zoom is excluded by default, so the call doesn't hear itself),
   or only chosen apps (e.g. just your instrument app, so notifications and browser audio stay out).
 
-## Build & run
+## Install
+
+Requires macOS 26 or later.
+
+1. Download `LoopbackMic.zip` from the [latest release](https://github.com/gacevedo/LoopbackMic/releases/latest).
+2. Unzip it and move `LoopbackMic.app` to `/Applications`.
+3. Remove the quarantine mark macOS put on the download:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/LoopbackMic.app
+   ```
+
+4. Open LoopbackMic. It runs in the menu bar, so it has no Dock icon.
+
+LoopbackMic isn't signed with an Apple Developer ID, so without step 3 macOS refuses to open it
+("Apple could not verify LoopbackMic is free of malware…"). Instead of the command, you can try
+to open the app once, then go to System Settings → Privacy & Security, click **Open Anyway**
+next to the LoopbackMic message, and confirm with your password.
+
+**Updating:** quit LoopbackMic, replace the app in `/Applications` with the new one, and run the
+`xattr` command again. macOS may ask for System Audio Recording permission again after an
+update. If the device records silence after updating, turn LoopbackMic's permission off and on
+in System Settings → Privacy & Security → Screen & System Audio Recording.
+
+## Build from source
 
 ```sh
 make app        # builds release binary, assembles + ad-hoc signs LoopbackMic.app
 make run        # build and open
 make test       # run unit tests
+make zip        # build LoopbackMic.zip for a release
+make version    # print the version the build will get
 ```
 
 LoopbackMic asks for **System Audio Recording** permission when capture is first enabled (at
@@ -74,6 +100,21 @@ Chrome and Arc. A site in an excluded browser can still use LoopbackMic as its m
   browser's own audio leaks into the capture.
 - Code: `Sources/LoopbackMic/TapDevice.swift` (tap + aggregate device), `StatusMenu.swift` (UI),
   `Config.swift`, `main.swift`.
+
+## Releasing
+
+Versions follow `MAJOR.MINOR.PATCH` and come from git tags; nothing in the repo needs bumping.
+Tag a commit on `main` and push the tag:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The Release workflow tests and builds the app, stamps it with version `0.2.0` and build number
+(the commit count), ad-hoc signs it, and publishes a GitHub release with `LoopbackMic.zip` and
+notes generated from the commits since the last tag. Untagged local builds get a version like
+`0.2.0-dev+abc1234`.
 
 ## License
 

@@ -1,15 +1,44 @@
 APP     := LoopbackMic.app
 BIN     := .build/release/LoopbackMic
+ZIP     := LoopbackMic.zip
+PLIST   := $(APP)/Contents/Info.plist
 
-.PHONY: app build run clean test test-page
+# Version comes from git tags (vX.Y.Z). On a tagged commit it's X.Y.Z; otherwise it's
+# the last tag plus -dev+<commit>, or 0.0.0-dev+<commit> before the first tag.
+# Override with `make app VERSION=1.2.3`.
+GIT_SHA   := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+GIT_TAG   := $(shell git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null)
+LAST_TAG  := $(shell git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null)
+ifneq ($(GIT_TAG),)
+VERSION   ?= $(patsubst v%,%,$(GIT_TAG))
+else ifneq ($(LAST_TAG),)
+VERSION   ?= $(patsubst v%,%,$(LAST_TAG))-dev+$(GIT_SHA)
+else
+VERSION   ?= 0.0.0-dev+$(GIT_SHA)
+endif
+# Build number: commit count, so it only goes up.
+BUILD     ?= $(shell git rev-list --count HEAD 2>/dev/null || echo 1)
+
+.PHONY: app build run clean test test-page zip version
 
 app: build
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS
 	cp $(BIN) $(APP)/Contents/MacOS/LoopbackMic
-	cp Resources/Info.plist $(APP)/Contents/Info.plist
+	cp Resources/Info.plist $(PLIST)
+	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" $(PLIST)
+	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(BUILD)" $(PLIST)
 	codesign --force --sign - $(APP)
-	@echo "Built $(APP)"
+	@echo "Built $(APP) $(VERSION) ($(BUILD))"
+
+# Zip for a GitHub release. ditto keeps the code signature intact; plain zip can break it.
+zip: app
+	rm -f $(ZIP)
+	ditto -c -k --keepParent $(APP) $(ZIP)
+	@echo "Created $(ZIP)"
+
+version:
+	@echo "$(VERSION) ($(BUILD))"
 
 build:
 	swift build -c release
@@ -25,4 +54,4 @@ test-page:
 	python3 -m http.server 8765 --bind 127.0.0.1 --directory Tools
 
 clean:
-	rm -rf .build $(APP)
+	rm -rf .build $(APP) $(ZIP)
