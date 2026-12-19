@@ -14,7 +14,7 @@ enum AudioPermission {
     private static let service = "kTCCServiceAudioCapture" as CFString
 
     private typealias PreflightFn = @convention(c) (CFString, CFDictionary?) -> Int
-    private typealias RequestFn = @convention(c) (CFString, CFDictionary?, @convention(block) (Bool) -> Void) -> Void
+    private typealias RequestFn = @convention(c) (CFString, CFDictionary?, @escaping @convention(block) (Bool) -> Void) -> Void
 
     private static let tcc = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW)
     private static let preflight: PreflightFn? = tcc.flatMap { dlsym($0, "TCCAccessPreflight") }
